@@ -190,6 +190,10 @@ add_executable(test-subtree-size src/test/test-subtree-size.cpp)
 target_link_libraries(test-subtree-size sdsl divsufsort divsufsort64 hybridbv_gn)
 set_target_properties(test-subtree-size PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
 
+add_executable(test-veo-adaptive src/test/test-veo-adaptive.cpp)
+target_link_libraries(test-veo-adaptive sdsl divsufsort divsufsort64 hybridbv_gn)
+set_target_properties(test-veo-adaptive PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+
 add_executable(main src/test/main.cpp)
 target_link_libraries(main sdsl divsufsort divsufsort64 hybridbv_gn)
 set_target_properties(main PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
