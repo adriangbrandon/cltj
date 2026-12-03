@@ -267,7 +267,7 @@ namespace ltj {
                     for(auto iter = m_not_bound.begin(); iter != m_not_bound.end(); ++iter){
                         //Take the one with the smallest weight
                         const auto &v = m_var_info[*iter];
-                        if(min > v.weight){
+                        if(min > v.weight || (min == v.weight && *iter < *min_iter)){
                             min = v.weight;
                             min_iter = iter;
                         }
