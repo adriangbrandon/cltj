@@ -191,6 +191,13 @@ namespace ltj {
                     if (p && o) {
                         var_to_related(var_p, var_o);
                     }
+                    // Lonely variables are bound last, in the order they were found. In a pattern (?s, p, ?o) where
+                    // both ?s and ?o are lonely and p is not, bind ?o before ?s: this follows the cycle s->p->o->s of
+                    // the full tries (pos), so that no trie switch is needed.
+                    if (triple_pattern.s_is_variable() && !s && triple_pattern.o_is_variable() && !o &&
+                        !(triple_pattern.p_is_variable() && !p) && var_s != var_o && m_lonely.size() >= 2) {
+                      std::swap(m_lonely[m_lonely.size() - 2], m_lonely[m_lonely.size() - 1]);
+                    }
                     ++i;
                 }
                 m_index = 0;
