@@ -196,6 +196,9 @@ set_target_properties(test-veo-lonely PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAK
 add_executable(test-veo-adaptive src/test/test-veo-adaptive.cpp)
 target_link_libraries(test-veo-adaptive sdsl divsufsort divsufsort64 hybridbv_gn)
 set_target_properties(test-veo-adaptive PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+add_executable(test-repeated-vars src/test/test-repeated-vars.cpp)
+target_link_libraries(test-repeated-vars sdsl divsufsort divsufsort64 hybridbv_gn)
+set_target_properties(test-repeated-vars PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
 
 add_executable(main src/test/main.cpp)
 target_link_libraries(main sdsl divsufsort divsufsort64 hybridbv_gn)
