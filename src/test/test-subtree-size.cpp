@@ -102,6 +102,10 @@ static data_type gen_two_triples() {
     return to_data(S);
 }
 
+static data_type gen_single() {
+    return data_type{{{1, 1, 2}}};
+}
+
 //Naive evaluator (see test-timeout-period)
 static uint64_t naive_rec(const query_type &q, size_t i, const data_type &D, std::vector<uint64_t> &bind) {
     if (i == q.size()) return 1;
@@ -366,6 +370,7 @@ int main() {
     datasets.push_back({"two-triples", gen_two_triples()});
     datasets.push_back({"sparse-ids", gen_sparse(gen)});
     datasets.push_back({"one-predicate", gen_one_pred(gen)});
+    datasets.push_back({"single-triple", gen_single()});
 
     typedef cltj::compact_ltj lite_index;
     typedef cltj::compact_ltj_metatrie meta_index;
@@ -391,8 +396,6 @@ int main() {
         run_all<dyn_index, it_dyn, va_dyn, vs_dyn>("compact_dyn_ltj", ds.first, ds.second);
         run_all<metadyn_index, it_metadyn, va_metadyn, vs_metadyn>("compact_ltj_metatrie_dyn", ds.first, ds.second);
     }
-    //A single triple is not tested: the static indexes cannot be built with it (helper::sym_root reads an
-    //uninitialized value) and the dynamic ones return empty results for it (reported separately).
 
     std::cout << n_ok << " checks OK, " << n_fail << " FAIL" << std::endl;
     return n_fail == 0 ? 0 : 1;
