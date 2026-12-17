@@ -44,7 +44,7 @@ namespace cltj {
                     syms.emplace_back(prev[order[0]]);
                 }
             }
-            syms.emplace_back(curr[order[0]]);
+            syms.emplace_back(D.back()[order[0]]);
         }
 
         static void sym_level(const vector<spo_triple> &D, const spo_order_type &order, uint64_t beg_level, uint64_t end_level,
@@ -65,7 +65,7 @@ namespace cltj {
                         }
                     }
                 }
-                syms.emplace_back(curr[order[l]]);
+                syms.emplace_back(D.back()[order[l]]);
                 lengths.emplace_back(children);
             }
         }
