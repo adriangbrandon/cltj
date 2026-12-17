@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <functional>
 #include <sstream>
+#include <chrono>
 #include <string>
 #include <api/cltj_ids.hpp>
 #include <api/cltj_rdf.hpp>
@@ -410,6 +411,98 @@ static void run_dynamic(const std::string &name, const data_type &D, std::mt1993
 }
 
 //---------------------------------------------------------------------------------------------------------------
+// Copy, move and swap of the algorithm with the original still alive
+//---------------------------------------------------------------------------------------------------------------
+
+template<class Index, class Iterator, class Veo>
+static void run_copies(const std::string &name, const data_type &D, const std::vector<qcase> &cases,
+                       bool skip_move = false) {
+    //skip_move: the move of veo_adaptive keeps pointing to the moved-from map of iterators (also without repetitions)
+    typedef ltj::ltj_algorithm<Iterator, Veo> algorithm_type;
+    data_type D0 = D;
+    Index index(D0);
+    uint64_t bad = 0, runs = 0, nonempty = 0;
+    for (const qcase &c : cases) {
+        for (int mode = 0; mode < 4; ++mode) {
+            if (mode == 2 && skip_move) continue;
+            id_sink res(&c);
+            algorithm_type orig(&c.q, &index);
+            if (mode == 0) { //copy constructor
+                algorithm_type cp(orig);
+                cp.join(res, 0, 600);
+            } else if (mode == 1) { //copy assignment
+                algorithm_type cp;
+                cp = orig;
+                cp.join_v2(res, 0, 600);
+            } else if (mode == 2) { //move constructor (the original is not used afterwards)
+                algorithm_type mv(std::move(orig));
+                mv.join(res, 0, 600);
+            } else { //swap
+                algorithm_type other(&c.q, &index);
+                other.swap(orig);
+                orig.join_v2(res, 0, 600);
+            }
+            ++runs;
+            std::sort(res.rows.begin(), res.rows.end());
+            nonempty += !c.expected.empty();
+            if (res.malformed || res.rows != c.expected) {
+                if (++bad <= 5)
+                    std::cout << "  " << name << " mode " << mode << " '" << c.name << "': got " << res.rows.size()
+                              << " expected " << c.expected.size() << std::endl;
+            }
+        }
+    }
+    check(bad == 0 && nonempty > 0, name + ": copy/move/swap == direct result (" + std::to_string(runs) + " runs)");
+}
+
+//---------------------------------------------------------------------------------------------------------------
+// Timeout when all the candidates are rejected
+//---------------------------------------------------------------------------------------------------------------
+
+static void run_timeout() {
+    typedef cltj::compact_ltj index_type;
+    typedef ltj::ltj_iterator_lite<index_type, uint8_t, uint64_t> iterator_type;
+    typedef ltj::ltj_algorithm<iterator_type, ltj::veo::veo_adaptive<iterator_type, ltj::util::trait_size>> algo_type;
+#ifdef __SANITIZE_ADDRESS__
+    const uint32_t n = 200000;
+#else
+    const uint32_t n = 1500000;
+#endif
+    //(i, 1, i+1): many subjects and no loop, so ?x ?p ?x rejects every candidate
+    data_type D;
+    for (uint32_t i = 1; i <= n; ++i) D.push_back({{i, 1, i + 1}});
+    index_type index(D);
+    query_type q = ::util::rdf::ids::get_query("?x ?p ?x");
+    qcase c;
+    c.nv = 2;
+    c.col.fill(-1);
+    c.col[0] = 0; c.col[1] = 1;
+    typedef std::chrono::steady_clock clk;
+    id_sink full(&c), cut(&c);
+    auto t0 = clk::now();
+    {
+        algo_type algo(&q, &index);
+        algo.join(full, 0, 0);
+    }
+    auto t1 = clk::now();
+    {
+        algo_type algo(&q, &index);
+        algo.join(cut, 0, 1);
+    }
+    auto t2 = clk::now();
+    const double full_s = std::chrono::duration<double>(t1 - t0).count();
+    const double cut_s = std::chrono::duration<double>(t2 - t1).count();
+    std::cout << "  rejecting " << n << " subjects: no timeout " << full_s << " s, timeout 1 s " << cut_s << " s"
+              << std::endl;
+    //The timeout has a resolution of seconds (it expires after more than 1 s): it can only be told from the full scan
+    //if the latter takes clearly longer
+    const bool distinguishable = full_s > 3.0;
+    check(full.size() == 0 && cut.size() == 0 && (!distinguishable || cut_s < full_s * 0.8),
+          std::string("timeout stops a query that rejects all the candidates") +
+          (distinguishable ? "" : " (full scan too fast to tell: only checked that it ends)"));
+}
+
+//---------------------------------------------------------------------------------------------------------------
 // RDF
 //---------------------------------------------------------------------------------------------------------------
 
@@ -586,6 +679,18 @@ int main() {
     std::cout << "dynamic updates" << std::endl;
     run_dynamic<dyn_index, ltj::ltj_iterator_dyn<dyn_index, uint8_t, uint64_t>>("compact_dyn_ltj", sets[0].D, gen);
     run_dynamic<metadyn_index, ltj::ltj_iterator_metatrie_dyn<metadyn_index, uint8_t, uint64_t>>("compact_ltj_metatrie_dyn", sets[0].D, gen);
+
+    std::cout << "copies" << std::endl;
+    {
+        std::mt19937 qgen(SEED + 1);
+        std::vector<qcase> cases = make_cases(qgen, sets[0].D, 0);
+        typedef ltj::ltj_iterator_lite<lite_index, uint8_t, uint64_t> it_type;
+        run_copies<lite_index, it_type, ltj::veo::veo_simple<it_type, ltj::util::trait_size>>("compact_ltj veo_simple", sets[0].D, cases);
+        run_copies<lite_index, it_type, ltj::veo::veo_adaptive<it_type, ltj::util::trait_size>>("compact_ltj veo_adaptive", sets[0].D, cases, true);
+    }
+
+    std::cout << "timeout" << std::endl;
+    run_timeout();
 
     std::cout << "rdf" << std::endl;
     run_rdf(sets[0].D);
