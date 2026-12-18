@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <vector>
 #include <regex>
+#include <stdexcept>
+#include <string>
 
 
 namespace util {
@@ -132,6 +134,12 @@ namespace util {
                                                 ht_var_id_type &ht_var_id,
                                                 std::vector<bool> &var_in_p,
                                                 map_type &so_mapping, map_type &p_mapping) {
+
+                //s/o and p use different dictionaries: the same id would not be the same term
+                if (is_variable(terms[1]) && (terms[1] == terms[0] || terms[1] == terms[2])) {
+                    throw std::invalid_argument("variable " + terms[1] + " is repeated in the predicate and in the "
+                                                "subject or object of the same pattern, which is not supported");
+                }
 
                 ltj::triple_pattern triple;
                 if (is_variable(terms[0])) {
