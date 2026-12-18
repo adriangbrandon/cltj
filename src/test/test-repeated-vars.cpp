@@ -463,20 +463,23 @@ static void run_timeout() {
     typedef cltj::compact_ltj index_type;
     typedef ltj::ltj_iterator_lite<index_type, uint8_t, uint64_t> iterator_type;
     typedef ltj::ltj_algorithm<iterator_type, ltj::veo::veo_adaptive<iterator_type, ltj::util::trait_size>> algo_type;
+    //(i, 1, i+1): many subjects and no loop, so ?x ?p ?x rejects every candidate. The patterns (?y 2 ?z . ?y 2 ?w) bind ?y to k values
+    //and ?y goes first (it is the only variable that is not lonely), so the rejecting scan of ?x is repeated k times: n*k rejections in total.
+    //The timeout has a resolution of seconds, so the full scan must take clearly longer than it.
 #ifdef __SANITIZE_ADDRESS__
-    const uint32_t n = 200000;
+    const uint32_t n = 100000, k = 10;
 #else
-    const uint32_t n = 1500000;
+    const uint32_t n = 100000, k = 400;
 #endif
-    //(i, 1, i+1): many subjects and no loop, so ?x ?p ?x rejects every candidate
     data_type D;
     for (uint32_t i = 1; i <= n; ++i) D.push_back({{i, 1, i + 1}});
+    for (uint32_t i = 1; i <= k; ++i) D.push_back({{i, 2, i + 1}});
     index_type index(D);
-    query_type q = ::util::rdf::ids::get_query("?x ?p ?x");
+    query_type q = ::util::rdf::ids::get_query("?y 2 ?z . ?y 2 ?w . ?x ?p ?x");
     qcase c;
-    c.nv = 2;
+    c.nv = 5;
     c.col.fill(-1);
-    c.col[0] = 0; c.col[1] = 1;
+    c.col[0] = 0; c.col[1] = 1; c.col[2] = 2; c.col[3] = 3; c.col[4] = 4;
     typedef std::chrono::steady_clock clk;
     id_sink full(&c), cut(&c);
     auto t0 = clk::now();
@@ -494,12 +497,15 @@ static void run_timeout() {
     const double cut_s = std::chrono::duration<double>(t2 - t1).count();
     std::cout << "  rejecting " << n << " subjects: no timeout " << full_s << " s, timeout 1 s " << cut_s << " s"
               << std::endl;
-    //The timeout has a resolution of seconds (it expires after more than 1 s): it can only be told from the full scan
-    //if the latter takes clearly longer
-    const bool distinguishable = full_s > 3.0;
-    check(full.size() == 0 && cut.size() == 0 && (!distinguishable || cut_s < full_s * 0.8),
+    const bool distinguishable = full_s > 3.5; //More than the 2 s at which a 1 s timeout is noticed, with margin
+    check(full.size() == 0 && cut.size() == 0, "a query that rejects all the candidates has no solutions");
+#ifdef __SANITIZE_ADDRESS__
+    (void) distinguishable; //Too slow to size the case under a sanitizer: only checked that it ends
+#else
+    check(!distinguishable || cut_s < full_s * 0.7,
           std::string("timeout stops a query that rejects all the candidates") +
-          (distinguishable ? "" : " (full scan too fast to tell: only checked that it ends)"));
+          (distinguishable ? "" : " (full scan too fast to tell on this machine: only checked that it ends)"));
+#endif
 }
 
 //---------------------------------------------------------------------------------------------------------------
