@@ -80,7 +80,7 @@ namespace ltj {
         struct repeated_state {
             vector<triple_pattern> iter_patterns;
             vector<triple_pattern> veo_patterns;
-            vector<array<uint64_t, 3>> list; //(index of the iterator, variable, internal variable), only to build reps
+            vector<array<uint64_t, 3>> list; //(index of the iterator, variable, internal variable): only to build reps, then freed
             repeated_type reps;
         };
         std::shared_ptr<repeated_state> m_rep;
@@ -178,6 +178,13 @@ namespace ltj {
             return false;
         }
 
+        //! Repeated occurrences of x_j inside a pattern (empty if there are none). Only used when m_rep != null.
+        inline const vector<pair<ltj_iter_type*, var_type>>& repeated_of(const var_type x_j) const {
+            static const vector<pair<ltj_iter_type*, var_type>> none;
+            const auto it = m_rep->reps.find(x_j);
+            return (it == m_rep->reps.end()) ? none : it->second;
+        }
+
         //! Unbinds the internal variables of the first n repeated occurrences.
         inline void up_repeated(const vector<pair<ltj_iter_type*, var_type>> &reps, const size_type n){
             for(size_type k = n; k > 0; --k){
@@ -253,6 +260,7 @@ namespace ltj {
                 for(const auto &r : m_rep->list){
                     m_rep->reps[(var_type) r[1]].emplace_back(&m_iterators[r[0]], (var_type) r[2]);
                 }
+                vector<array<uint64_t, 3>>().swap(m_rep->list); //Not needed any more
             }
 
             m_veo = veo_type(ptr_veo_patterns, &m_iterators, &m_var_to_iterators, m_ptr_ring);
@@ -315,7 +323,8 @@ namespace ltj {
             if(m_is_empty) return;
             time_point_type start = chrono::high_resolution_clock::now();
             tuple_type t(m_veo.size());
-            search(0, t, res, start, limit_results, timeout_seconds);
+            if(m_rep) search_rep(0, t, res, start, limit_results, timeout_seconds);
+            else search(0, t, res, start, limit_results, timeout_seconds);
         };
 
         template<class results_type>
@@ -325,7 +334,8 @@ namespace ltj {
             if(m_is_empty) return;
             time_point_type start = chrono::high_resolution_clock::now();
             tuple_type t(m_veo.size());
-            search_v2(0, t, res, start, limit_results, timeout_seconds);
+            if(m_rep) search_v2_rep(0, t, res, start, limit_results, timeout_seconds);
+            else search_v2(0, t, res, start, limit_results, timeout_seconds);
         };
 
         /**
@@ -344,7 +354,8 @@ namespace ltj {
             time_point_type start = chrono::high_resolution_clock::now();
             tuple_type t(m_veo.size());
             tuple_str_type t_str(m_veo.size());
-            search_str(0, t, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
+            if(m_rep) search_str_rep(0, t, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
+            else search_str(0, t, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
         };
 
         /**
@@ -403,9 +414,6 @@ namespace ltj {
                         itrs[0]->up(x_j);
                         m_veo.up();
                     }
-                }else if(m_rep){ //A variable repeated inside a pattern: separate code, not used otherwise
-                    ok = search_rep_str(j, x_j, tuple, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
-                    if(!ok) return false;
                 }else {
                     value_type c = seek(x_j);
                     //cout << "Seek (init): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
@@ -499,9 +507,6 @@ namespace ltj {
                         itrs[0]->up(x_j);
                         m_veo.up();
                     }
-                }else if(m_rep){ //A variable repeated inside a pattern: separate code, not used otherwise
-                    ok = search_rep(j, x_j, tuple, res, start, limit_results, timeout_seconds);
-                    if(!ok) return false;
                 }else {
                     value_type c = seek(x_j);
                     //cout << "Seek (init): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
@@ -599,9 +604,6 @@ namespace ltj {
                         itrs[0]->up(x_j);
                         m_veo.up();
                     }
-                }else if(m_rep){ //A variable repeated inside a pattern: separate code, not used otherwise
-                    ok = search_rep_v2(j, x_j, tuple, res, start, limit_results, timeout_seconds);
-                    if(!ok) return false;
                 }else {
                     std::vector<ltj_iter_type*> sorted_itrs = itrs; //copy iterators to sort them by interval length
                     std::sort(sorted_itrs.begin(), sorted_itrs.end(),
@@ -637,129 +639,281 @@ namespace ltj {
         };
 
 
-        //! Body of search_str for a variable x_j that is not lonely when the query has a variable repeated inside a pattern
-        //! (m_rep != null). Apart from checking the repeated occurrences, it does what the code of search_str does
-        //! without repetitions. Rejected candidates do not reach search_str, so they also check the timeout here.
+        //! Same as search_str, search and search_v2 (the code above) for a query with a variable repeated inside a pattern
+        //! (m_rep != null, chosen once in join*): the repeated occurrences are checked when a variable is bound, and
+        //! rejected candidates also check the timeout. They are separate functions so that search* stay as in master.
         template<class results_type>
-        __attribute__((noinline)) bool search_rep_str(const size_type j, const var_type x_j, tuple_type &tuple, tuple_str_type &t_str,
-                        results_type &res, const std::vector<bool> &in_p,
+        bool search_str_rep(const size_type j, tuple_type &tuple, tuple_str_type &t_str,
+                        results_type &res,
+                        const std::vector<bool> &in_p,
                         dict::basic_map &dict_so, dict::basic_map &dict_p,
-                        const time_point_type start, const size_type limit_results, const size_type timeout_seconds){
-            vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
-            const auto it_reps = m_rep->reps.find(x_j);
-            static const vector<pair<ltj_iter_type*, var_type>> no_reps;
-            const vector<pair<ltj_iter_type*, var_type>> &reps = (it_reps == m_rep->reps.end()) ? no_reps : it_reps->second;
-            value_type c = seek(x_j);
-            while (c != 0) { //If empty c=0
-                //1. Adding result to tuple
-                tuple[j] = {x_j, c};
-                //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
-                for (ltj_iter_type* iter : itrs) {
-                    iter->down(x_j, c);
+                        const time_point_type start,
+                        const size_type limit_results = 0, const size_type timeout_seconds = 0){
+
+            //(Optional) Check timeout
+            if(timeout_expired(start, timeout_seconds)){
+                return false;
+            }
+
+            //(Optional) Check limit
+            if(limit_results > 0 && res.size() == limit_results) {
+                return false;
+            }
+
+            if(j == m_veo.size()){
+                //Report results
+                //res.emplace_back(tuple);
+                from_id_to_str(tuple, t_str, in_p, dict_so, dict_p);
+                res.add(t_str);
+            }else{
+                var_type x_j = m_veo.next();
+                //cout << "Variable: " << (uint64_t) x_j << endl;
+                //cout << (uint64_t) x_j << endl;
+                vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+                bool ok;
+                if(itrs.size() == 1 && itrs[0]->in_last_level()) {//Lonely variables
+                    //cout << "Seeking (last level)" << endl;
+                    auto results = itrs[0]->seek_all(x_j);
+                    //cout << "Results: " << results.size() << endl;
+                    //cout << "Seek (last level): (" << (uint64_t) x_j << ": size=" << results.size() << ")" <<endl;
+                    for (const auto &c : results) {
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the trie by setting x_j = c (\mu(t_i) in paper)
+                        itrs[0]->down(x_j, c);
+                        m_veo.down();
+                        //2. Search with the next variable x_{j+1}
+                        ok = search_str_rep(j + 1, tuple, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        //4. Going up in the trie by removing x_j = c
+                        itrs[0]->up(x_j);
+                        m_veo.up();
+                    }
+                }else {
+                    const vector<pair<ltj_iter_type*, var_type>> &reps = repeated_of(x_j);
+                    value_type c = seek(x_j);
+                    //cout << "Seek (init): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    while (c != 0) { //If empty c=0
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
+                        for (ltj_iter_type* iter : itrs) {
+                            iter->down(x_j, c);
+                        }
+                    //2b. Repeated occurrences of x_j inside a pattern must also match c
+                    const bool matched = down_repeated(reps, c);
+                    if(matched) {
+                        m_veo.down();
+                        //3. Search with the next variable x_{j+1}
+                        ok = search_str_rep(j + 1, tuple, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        up_repeated(reps, reps.size());
+                    }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
+                        return false;
+                    }
+                        //4. Going up in the tries by removing x_j = c
+                        for (ltj_iter_type *iter : itrs) {
+                            iter->up(x_j);
+                        }
+                    if(matched) m_veo.up();
+                        //5. Next constant for x_j
+                        c = seek(x_j, c + 1);
+                        //cout << "Seek (bucle): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    }
                 }
-                //2b. Repeated occurrences of x_j inside a pattern must also match c
-                const bool matched = down_repeated(reps, c);
-                if(matched) {
-                    m_veo.down();
-                    //3. Search with the next variable x_{j+1}
-                    if(!search_str(j + 1, tuple, t_str, res, in_p, dict_so, dict_p, start, limit_results, timeout_seconds)) return false;
-                    up_repeated(reps, reps.size());
-                }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
-                    return false;
-                }
-                //4. Going up in the tries by removing x_j = c
-                for (ltj_iter_type *iter : itrs) {
-                    iter->up(x_j);
-                }
-                if(matched) m_veo.up();
-                //5. Next constant for x_j
-                c = seek(x_j, c + 1);
+                m_veo.done();
             }
             return true;
-        }
+        };
 
-        //! Body of search for a variable x_j that is not lonely when the query has a variable repeated inside a pattern
-        //! (m_rep != null). Apart from checking the repeated occurrences, it does what the code of search does
-        //! without repetitions. Rejected candidates do not reach search, so they also check the timeout here.
         template<class results_type>
-        __attribute__((noinline)) bool search_rep(const size_type j, const var_type x_j, tuple_type &tuple, results_type &res,
-                        const time_point_type start, const size_type limit_results, const size_type timeout_seconds){
-            vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
-            const auto it_reps = m_rep->reps.find(x_j);
-            static const vector<pair<ltj_iter_type*, var_type>> no_reps;
-            const vector<pair<ltj_iter_type*, var_type>> &reps = (it_reps == m_rep->reps.end()) ? no_reps : it_reps->second;
-            value_type c = seek(x_j);
-            while (c != 0) { //If empty c=0
-                //1. Adding result to tuple
-                tuple[j] = {x_j, c};
-                //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
-                for (ltj_iter_type* iter : itrs) {
-                    iter->down(x_j, c);
+        bool search_rep(const size_type j, tuple_type &tuple, results_type &res,
+                    const time_point_type start,
+                    const size_type limit_results = 0, const size_type timeout_seconds = 0){
+
+            //(Optional) Check timeout
+            if(timeout_expired(start, timeout_seconds)){
+                return false;
+            }
+
+            //(Optional) Check limit
+            if(limit_results > 0 && res.size() == limit_results) {
+                return false;
+            }
+
+            if(j == m_veo.size()){
+                //Report results
+                //res.emplace_back(tuple);
+                res.add(tuple);
+#if EXPT_TIME_SOL
+                if(res.size() % 1000 == 0){
+                    time_point_type stop = chrono::high_resolution_clock::now();
+                    auto sec = chrono::duration_cast<chrono::seconds>(stop-start).count();
+                    std::cerr << res.size() << ";" << sec << std::endl;
                 }
-                //2b. Repeated occurrences of x_j inside a pattern must also match c
-                const bool matched = down_repeated(reps, c);
-                if(matched) {
-                    m_veo.down();
-                    //3. Search with the next variable x_{j+1}
-                    if(!search(j + 1, tuple, res, start, limit_results, timeout_seconds)) return false;
-                    up_repeated(reps, reps.size());
-                }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
-                    return false;
+#endif
+                /*cout << "Add result" << endl;
+                for(const auto &dat : tuple){
+                    cout << "{" << (uint64_t) dat.first << "=" << dat.second << "} ";
                 }
-                //4. Going up in the tries by removing x_j = c
-                for (ltj_iter_type *iter : itrs) {
-                    iter->up(x_j);
+                cout << endl;*/
+            }else{
+                var_type x_j = m_veo.next();
+                //cout << "Variable: " << (uint64_t) x_j << endl;
+                //cout << (uint64_t) x_j << endl;
+                vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+                bool ok;
+                if(itrs.size() == 1 && itrs[0]->in_last_level()) {//Lonely variables
+                    //cout << "Seeking (last level)" << endl;
+                    auto results = itrs[0]->seek_all(x_j);
+                    //cout << "Results: " << results.size() << endl;
+                    //cout << "Seek (last level): (" << (uint64_t) x_j << ": size=" << results.size() << ")" <<endl;
+                    for (const auto &c : results) {
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the trie by setting x_j = c (\mu(t_i) in paper)
+                        itrs[0]->down(x_j, c);
+                        m_veo.down();
+                        //2. Search with the next variable x_{j+1}
+                        ok = search_rep(j + 1, tuple, res, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        //4. Going up in the trie by removing x_j = c
+                        itrs[0]->up(x_j);
+                        m_veo.up();
+                    }
+                }else {
+                    const vector<pair<ltj_iter_type*, var_type>> &reps = repeated_of(x_j);
+                    value_type c = seek(x_j);
+                    //cout << "Seek (init): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    while (c != 0) { //If empty c=0
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
+                        for (ltj_iter_type* iter : itrs) {
+                            iter->down(x_j, c);
+                        }
+                    //2b. Repeated occurrences of x_j inside a pattern must also match c
+                    const bool matched = down_repeated(reps, c);
+                    if(matched) {
+                        m_veo.down();
+                        //3. Search with the next variable x_{j+1}
+                        ok = search_rep(j + 1, tuple, res, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        up_repeated(reps, reps.size());
+                    }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
+                        return false;
+                    }
+                        //4. Going up in the tries by removing x_j = c
+                        for (ltj_iter_type *iter : itrs) {
+                            iter->up(x_j);
+                        }
+                    if(matched) m_veo.up();
+                        //5. Next constant for x_j
+                        c = seek(x_j, c + 1);
+                        //cout << "Seek (bucle): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    }
                 }
-                if(matched) m_veo.up();
-                //5. Next constant for x_j
-                c = seek(x_j, c + 1);
+                m_veo.done();
             }
             return true;
-        }
+        };
 
-        //! Body of search_v2 for a variable x_j that is not lonely when the query has a variable repeated inside a pattern
-        //! (m_rep != null). Apart from checking the repeated occurrences, it does what the code of search_v2 does
-        //! without repetitions. Rejected candidates do not reach search_v2, so they also check the timeout here.
         template<class results_type>
-        __attribute__((noinline)) bool search_rep_v2(const size_type j, const var_type x_j, tuple_type &tuple, results_type &res,
-                        const time_point_type start, const size_type limit_results, const size_type timeout_seconds){
-            std::vector<ltj_iter_type*> sorted_itrs = m_var_to_iterators[x_j]; //sorted by interval length, as in search_v2
-            std::sort(sorted_itrs.begin(), sorted_itrs.end(),
-                      [x_j](ltj_iter_type *iter1, ltj_iter_type *iter2) {
-                          return iter1->interval_length(x_j) < iter2->interval_length(x_j);
-                      });
-            const auto it_reps = m_rep->reps.find(x_j);
-            static const vector<pair<ltj_iter_type*, var_type>> no_reps;
-            const vector<pair<ltj_iter_type*, var_type>> &reps = (it_reps == m_rep->reps.end()) ? no_reps : it_reps->second;
-            value_type c = seek(sorted_itrs, x_j);
-            while (c != 0) { //If empty c=0
-                //1. Adding result to tuple
-                tuple[j] = {x_j, c};
-                //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
-                for (ltj_iter_type* iter : sorted_itrs) {
-                    iter->down(x_j, c);
+        bool search_v2_rep(const size_type j, tuple_type &tuple, results_type &res,
+                    const time_point_type start,
+                    const size_type limit_results = 0, const size_type timeout_seconds = 0){
+
+            //(Optional) Check timeout
+            if(timeout_expired(start, timeout_seconds)){
+                return false;
+            }
+
+            //(Optional) Check limit
+            if(limit_results > 0 && res.size() == limit_results) {
+                return false;
+            }
+
+            if(j == m_veo.size()){
+                //Report results
+                //res.emplace_back(tuple);
+                res.add(tuple);
+#if EXPT_TIME_SOL
+                if(res.size() % 1000 == 0){
+                    time_point_type stop = chrono::high_resolution_clock::now();
+                    auto sec = chrono::duration_cast<chrono::seconds>(stop-start).count();
+                    std::cerr << res.size() << ";" << sec << std::endl;
                 }
-                //2b. Repeated occurrences of x_j inside a pattern must also match c
-                const bool matched = down_repeated(reps, c);
-                if(matched) {
-                    m_veo.down();
-                    //3. Search with the next variable x_{j+1}
-                    if(!search_v2(j + 1, tuple, res, start, limit_results, timeout_seconds)) return false;
-                    up_repeated(reps, reps.size());
-                }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
-                    return false;
+#endif
+                /*cout << "Add result" << endl;
+                for(const auto &dat : tuple){
+                    cout << "{" << (uint64_t) dat.first << "=" << dat.second << "} ";
                 }
-                //4. Going up in the tries by removing x_j = c
-                for (ltj_iter_type *iter : sorted_itrs) {
-                    iter->up(x_j);
+                cout << endl;*/
+            }else{
+                var_type x_j = m_veo.next();
+                //cout << "Variable: " << (uint64_t) x_j << endl;
+                //cout << (uint64_t) x_j << endl;
+                vector<ltj_iter_type*>& itrs = m_var_to_iterators[x_j];
+                bool ok;
+                if(itrs.size() == 1 && itrs[0]->in_last_level()) {//Lonely variables
+                    //cout << "Seeking (last level)" << endl;
+                    auto results = itrs[0]->seek_all(x_j);
+                    //cout << "Results: " << results.size() << endl;
+                    //cout << "Seek (last level): (" << (uint64_t) x_j << ": size=" << results.size() << ")" <<endl;
+                    for (const auto &c : results) {
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the trie by setting x_j = c (\mu(t_i) in paper)
+                        itrs[0]->down(x_j, c);
+                        m_veo.down();
+                        //2. Search with the next variable x_{j+1}
+                        ok = search_v2_rep(j + 1, tuple, res, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        //4. Going up in the trie by removing x_j = c
+                        itrs[0]->up(x_j);
+                        m_veo.up();
+                    }
+                }else {
+                    std::vector<ltj_iter_type*> sorted_itrs = itrs; //copy iterators to sort them by interval length
+                    std::sort(sorted_itrs.begin(), sorted_itrs.end(),
+                              [x_j](ltj_iter_type *iter1, ltj_iter_type *iter2) {
+                                  return iter1->interval_length(x_j) < iter2->interval_length(x_j);
+                              });
+                    const vector<pair<ltj_iter_type*, var_type>> &reps = repeated_of(x_j);
+                    value_type c = seek(sorted_itrs, x_j);
+                    //cout << "Seek (init): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    while (c != 0) { //If empty c=0
+                        //1. Adding result to tuple
+                        tuple[j] = {x_j, c};
+                        //2. Going down in the tries by setting x_j = c (\mu(t_i) in paper)
+                        for (ltj_iter_type* iter : sorted_itrs) {
+                            iter->down(x_j, c);
+                        }
+                    //2b. Repeated occurrences of x_j inside a pattern must also match c
+                    const bool matched = down_repeated(reps, c);
+                    if(matched) {
+                        m_veo.down();
+                        //3. Search with the next variable x_{j+1}
+                        ok = search_v2_rep(j + 1, tuple, res, start, limit_results, timeout_seconds);
+                        if(!ok) return false;
+                        up_repeated(reps, reps.size());
+                    }else if(timeout_expired(start, timeout_seconds)){ //Rejected candidates do not reach search*
+                        return false;
+                    }
+                        //4. Going up in the tries by removing x_j = c
+                        for (ltj_iter_type *iter : sorted_itrs) {
+                            iter->up(x_j);
+                        }
+                    if(matched) m_veo.up();
+                        //5. Next constant for x_j
+                        c = seek(sorted_itrs, x_j, c + 1);
+                        //cout << "Seek (bucle): (" << (uint64_t) x_j << ": " << c << ")" <<endl;
+                    }
                 }
-                if(matched) m_veo.up();
-                //5. Next constant for x_j
-                c = seek(sorted_itrs, x_j, c + 1);
+                m_veo.done();
             }
             return true;
-        }
-
+        };
         /**
          *
          * @param x_j   Variable
