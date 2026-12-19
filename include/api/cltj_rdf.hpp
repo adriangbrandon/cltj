@@ -143,9 +143,14 @@ namespace cltj {
 
             std::vector<cltj::user_triple> tokens = ::util::rdf::str::get_query(query_str);
             for (cltj::user_triple &token: tokens) {
-                auto p = ::util::rdf::str::get_triple_pattern(token, ht_var_id, var_in_p, m_dict_so, m_dict_p);
-                if(!p.first) return false;
-                query.push_back(p.second);
+                try {
+                    auto p = ::util::rdf::str::get_triple_pattern(token, ht_var_id, var_in_p, m_dict_so, m_dict_p);
+                    if(!p.first) return false;
+                    query.push_back(p.second);
+                } catch (const std::invalid_argument &e) {
+                    std::cerr << e.what() << std::endl;
+                    return false;
+                }
             }
 
             algorithm_type ltj(&query, &m_index);
